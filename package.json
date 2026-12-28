@@ -13,12 +13,13 @@
     "@cap-js/cds-typer": "^0.41.1",
     "@cap-js/cds-types": "^0.20.0",
     "@cap-js/sqlite": "^3.1.2",
+    "@prettier/plugin-xml": "^3.4.2",
     "@sap/cds-dk": "^10",
     "@types/node": "^26.6.5",
     "cds-plugin-ui5": "^0.17.0",
     "cds-swagger-ui-express": "^0.11.0",
     "mbt": "^1.2.49",
-    "prettier": "^3.8.1",
+    "prettier": "^3.10.3",
     "prettier-plugin-imports": "^4.3.3",
     "prettier-plugin-packagejson": "^3.0.2",
     "prettier-plugin-properties": "^0.3.1",
@@ -84,12 +85,28 @@
           }
         }
       },
+      "api_whse_storage_bin_2": {
+        "kind": "odata-v4",
+        "model": "srv/external/api_whse_storage_bin_2",
+        "credentials": {
+          "destination": "XAN-100-INVENTORY",
+          "path": "/sap/opu/odata4/sap/api_whse_storage_bin_2/srvd_a2x/sap/warehousestoragebin/0001"
+        }
+      },
       "api_warehouse_order_task_2": {
         "kind": "odata-v4",
         "model": "srv/external/api_warehouse_order_task_2",
         "credentials": {
           "destination": "XAN-100-INVENTORY",
           "path": "/sap/opu/odata4/sap/api_warehouse_order_task_2/srvd_a2x/sap/warehouseorder/0001"
+        }
+      },
+      "api_handlingunit_0001": {
+        "kind": "odata",
+        "model": "srv/external/api_handlingunit_0001",
+        "credentials": {
+          "destination": "XAN-100-INVENTORY",
+          "path": "/sap/opu/odata4/sap/api_handlingunit/srvd_a2x/sap/handlingunit/0001"
         }
       }
     }
