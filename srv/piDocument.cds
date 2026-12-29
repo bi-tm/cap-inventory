@@ -21,12 +21,6 @@ type ProductNo           : String(40);
 type BatchNo             : String(10);
 type StorageCategory     : String(2);
 
-type StartCountingResult : DocKey {
-    lgpla  : StorageBin;
-    isBulk : Boolean;
-// items =  QZewvaUiPiCountItm
-}
-
 type ZewvaUiPiCountItm   : DocKey {
     huident          : String;
     matnr            : String;
@@ -45,6 +39,27 @@ type ZewvaUiPiCount      : DocKey {
     lgpla  : String;
     isBulk : Boolean;
     items  : array of ZewvaUiPiCountItm;
+}
+
+ type ZewvaUiPiItmSave : DocKey {
+    huident          : String;
+    matnr            : String;
+    charg            : String;
+    cat              : String;
+    @Semantics.quantity.unitOfMeasure : 'entered_unit'
+    entered_quantity : Decimal;
+    entered_unit     : String;
+    huDeleted        : Boolean;
+}
+
+type ZewvaUiPiSaveParam : DocKey {
+    items      : array of ZewvaUiPiItmSave;
+}
+
+type ZewvaUiPiSaveResult: {
+  next_doc_year   : String(4);
+  next_doc_number : String(20);
+  next_item_no    : String(4);
 }
 
 @cds.persistence.skip

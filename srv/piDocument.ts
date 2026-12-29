@@ -1,83 +1,38 @@
 import { Request, ApplicationService } from "@sap/cds";
 import cds from "@sap/cds";
-import api_whse_physinvtryitem_2, {
-  WhsePhysicalInventoryItem,
-} from "../@cds-models/api_whse_physinvtryitem_2";
-import api_whse_physstockprod, {
-  WarehousePhysicalStockProduct,
-} from "#cds-models/api_whse_physstockprod";
-import api_warehouse_order_task_2, {
-  WarehouseOrder,
-} from "#cds-models/api_warehouse_order_task_2";
-import api_whse_storage_bin_2, {
-  WarehouseStorageBin,
-} from "#cds-models/api_whse_storage_bin_2";
-import api_handlingunit_0001, {
-  HandlingUnit,
-} from "#cds-models/api_handlingunit_0001";
+import { WhsePhysicalInventoryItem } from "../@cds-models/api_whse_physinvtryitem_2";
+import { WarehouseStorageBin } from "#cds-models/api_whse_storage_bin_2";
+import { HandlingUnit } from "#cds-models/api_handlingunit_0001";
 
 import getParams, { Params } from "../lib/params";
 import { ZewvaUiPiCount, ZewvaUiPiCountItm } from "#cds-models/inventory1";
-import { socksProxyHostAndPort } from "@sap-cloud-sdk/connectivity/internal";
+import ODataClient from "./odataClient";
 
 export default class PiDocument {
   private params!: Params;
-  private api_inventory!: cds.CdsFunctions<typeof api_whse_physinvtryitem_2> &
-    cds.Service;
-  private api_stock!: cds.CdsFunctions<typeof api_whse_physstockprod> &
-    cds.Service;
-  private api_warehouse_order_task!: cds.CdsFunctions<
-    typeof api_warehouse_order_task_2
-  > &
-    cds.Service;
-  private api_storage_bin!: cds.CdsFunctions<typeof api_whse_storage_bin_2> &
-    cds.Service;
-  private api_handlingunit!: cds.CdsFunctions<typeof api_handlingunit_0001> &
-    cds.Service;
+  private odataClient = ODataClient.getInstance();
   private LOG = cds.log("piDocument");
 
   async register(service: ApplicationService) {
     const { PiDocument } = service.entities;
     this.params = await getParams();
-    this.api_inventory = await cds.connect.to(api_whse_physinvtryitem_2);
-    this.api_stock = await cds.connect.to(api_whse_physstockprod);
-    this.api_warehouse_order_task = await cds.connect.to(
-      api_warehouse_order_task_2,
-    );
-    this.api_storage_bin = await cds.connect.to(api_whse_storage_bin_2);
-    this.api_handlingunit = await cds.connect.to(api_handlingunit_0001);
 
     service.on("READ", PiDocument, this.readDocuments.bind(this));
     service.on("StartCounting", PiDocument, this.startCounting.bind(this));
+    service.on("SaveCounting", PiDocument, this.saveCounting.bind(this));
+    service.on("Unassign", PiDocument, this.unassign.bind(this));
   }
 
+  /**
+   * reads open physical inventory documents.
+   * @param req The incoming request object containing query parameters and other request data.
+   */
   async readDocuments(req: Request) {
-    const { warehouse, CONST } = this.params;
-    const docs = await this.api_inventory.run(
-      SELECT.from(WhsePhysicalInventoryItem)
-        .columns(
-          "EWMWarehouse",
-          "PhysicalInventoryDocNumber",
-          "PhysicalInventoryDocYear",
-          "PhysicalInventoryItemNumber",
-          "PhysicalInventoryDocumentType",
-          "WarehouseOrder",
-          "EWMStorageType",
-          "PhysicalInventoryStatusText",
-          "EWMPhysInvtryReason",
-          "EWMStockType",
-          "PhysicalInventoryArea",
-          "EWMStorageBin",
-        )
-        .where({
-          PhysicalInventoryStatusText: CONST.StatusActi,
-          EWMWarehouse: warehouse,
-        })
-        .limit(50),
-    );
-
+    const docs = await this.odataClient.readPiDocs();
     const huCount = await this.getHuCount(docs.map((d) => d.EWMStorageBin!));
-    const orders = await this.getOrders(docs.map((d) => d.WarehouseOrder!));
+    const orders = await this.odataClient.readWarehouseOrders(
+      docs.map((d) => d.WarehouseOrder!),
+    );
     req.reply(
       docs.map((doc) => ({
         doc_year: doc.PhysicalInventoryDocYear,
@@ -98,22 +53,19 @@ export default class PiDocument {
     );
   }
 
+  /**
+   * get count of handling units for each storage bin.
+   * @param storageBins
+   * @returns A map with key = storage bin and value = count of handling units
+   */
   private async getHuCount(
     storageBins: string[],
   ): Promise<Map<string, number>> {
     const huCount = new Map<string, number>();
     if (storageBins.length > 0) {
       const { warehouse } = this.params;
-      const handlingunits = await this.api_stock.run(
-        SELECT.from(WarehousePhysicalStockProduct)
-          .columns("EWMStorageBin", "HandlingUnitNumber")
-          .where({
-            EWMWarehouse: warehouse,
-            EWMStorageBin: {
-              in: storageBins,
-            },
-          }),
-      );
+      const handlingunits =
+        await this.odataClient.readHandlingUnits(storageBins);
       for (const hu of handlingunits) {
         const count = huCount.get(hu.EWMStorageBin!) ?? 0;
         huCount.set(hu.EWMStorageBin!, count + 1);
@@ -122,22 +74,11 @@ export default class PiDocument {
     return huCount;
   }
 
-  private async getOrders(
-    ordersNo: string[],
-  ): Promise<{ WarehouseOrder?: string; ExecutingResource?: string }[]> {
-    const { warehouse } = this.params;
-    return await this.api_warehouse_order_task.run(
-      SELECT.from(WarehouseOrder)
-        .columns("WarehouseOrder", "ExecutingResource")
-        .where({
-          EWMWarehouse: warehouse,
-          WarehouseOrder: {
-            in: ordersNo,
-          },
-        }),
-    );
-  }
-
+  /**
+   * Starts the counting process for a physical inventory document based on the scanned input.
+   * @param req The incoming request object containing query parameters and other request data.
+   * @returns items which have to be counted
+   */
   // 	App:     /odata/v4/v0001/PiDocument/com.sap.gateway.srvd_a2x.zew_ui_pi.v0001.StartCounting
   async startCounting(req: Request) {
     const { warehouse, CONST } = this.params;
@@ -149,7 +90,8 @@ export default class PiDocument {
     const piDocs = await this.find_pi_doc(Scan);
     if (piDocs.length > 0) {
       const piDoc = piDocs[0];
-      const items = await this.buildItems(piDoc?.EWMStorageBin!);
+      const items = await this.buildItems(piDoc.EWMStorageBin!);
+      await this.odataClient.assignOrderToResource(piDoc.WarehouseOrder!);
       result = {
         doc_year: piDoc?.PhysicalInventoryDocYear,
         doc_number: piDoc?.PhysicalInventoryDocNumber,
@@ -161,25 +103,19 @@ export default class PiDocument {
     }
     req.reply(result);
   }
+  async saveCounting() {}
 
-  async buildItems(EWMStorageBin: string): Promise<ZewvaUiPiCountItm[]> {
-    const { warehouse, CONST } = this.params;
-    const stock = await this.api_stock.run(
-      SELECT.from(WarehousePhysicalStockProduct)
-        .columns(
-          "HandlingUnitNumber",
-          "Product",
-          "Batch",
-          "EWMHghstLvlHandlingUnitNumber",
-          "EWMStockType",
-          "EWMStockQuantityInBaseUnit",
-          "EWMStockQuantityBaseUnit",
-        )
-        .where({
-          EWMWarehouse: warehouse,
-          EWMStorageBin: EWMStorageBin,
-        }),
-    );
+  async unassign() {}
+
+  /**
+   * reads stock at storage bins and builds items for the physical inventory count.
+   * @param EWMStorageBin
+   * @returns
+   */
+  private async buildItems(
+    EWMStorageBin: string,
+  ): Promise<ZewvaUiPiCountItm[]> {
+    const stock = await this.odataClient.readWarehouseStock(EWMStorageBin);
     return stock.map((s) => ({
       huident: s.HandlingUnitNumber,
       matnr: s.Product,
@@ -194,7 +130,17 @@ export default class PiDocument {
     }));
   }
 
-  async find_pi_doc(scan: string): Promise<WhsePhysicalInventoryItem[]> {
+  /**
+   * find inventory documents based on the scanned input.
+   * 1. Check if the scan corresponds to a storage bin, and read the inventory documents for that bin.
+   * 2. Check if the scan corresponds to a handling unit, and read the inventory documents for the bin of handling unit.
+   * 3. If neither, treat the scan as a physical inventory document key.
+   * @param scan
+   * @returns
+   */
+  private async find_pi_doc(
+    scan: string,
+  ): Promise<WhsePhysicalInventoryItem[]> {
     try {
       const { warehouse, CONST } = this.params;
       let result: WhsePhysicalInventoryItem[] = [];
@@ -208,7 +154,7 @@ export default class PiDocument {
       // check if scan is a storage bin
       let storageBin: WarehouseStorageBin | undefined;
       if (scan_upper.length <= 18) {
-        storageBin = await this.readStorageBin({
+        storageBin = await this.odataClient.readStorageBin({
           warehouse: warehouse,
           storageBin: scan_upper,
         });
@@ -220,7 +166,7 @@ export default class PiDocument {
         const huident = scan_upper.match(/^\d+$/)
           ? scan_upper.padStart(20, "0")
           : scan_upper;
-        handlingUnit = await this.readHandlingUnit({
+        handlingUnit = await this.odataClient.readHandlingUnit({
           warehouse: warehouse,
           huident: huident,
         });
@@ -228,12 +174,8 @@ export default class PiDocument {
 
       if (storageBin || handlingUnit) {
         // read inventory document by storage bin
-        return this.api_inventory.run(
-          SELECT.from(WhsePhysicalInventoryItem).where({
-            EWMWarehouse: warehouse,
-            EWMStorageBin:
-              storageBin?.EWMStorageBin ?? handlingUnit?.StorageBin,
-          }),
+        return this.odataClient.readPiDocsByStorageBin(
+          storageBin?.EWMStorageBin ?? handlingUnit?.StorageBin!,
         );
       }
 
@@ -244,31 +186,20 @@ export default class PiDocument {
       );
 
       // read inventory document by key
-      if (piDocumentKey.itemNumber) {
-        return this.api_inventory.run(
-          SELECT.from(WhsePhysicalInventoryItem).where({
-            EWMWarehouse: warehouse,
-            PhysicalInventoryDocYear: piDocumentKey.year,
-            PhysicalInventoryDocNumber: piDocumentKey.documentNumber,
-            PhysicalInventoryItemNumber: piDocumentKey.itemNumber,
-          }),
-        );
-      } else {
-        return this.api_inventory.run(
-          SELECT.from(WhsePhysicalInventoryItem).where({
-            EWMWarehouse: warehouse,
-            PhysicalInventoryDocYear: piDocumentKey.year,
-            PhysicalInventoryDocNumber: piDocumentKey.documentNumber,
-          }),
-        );
-      }
+      return this.odataClient.readPiDocsByKey(piDocumentKey);
     } catch (error) {
       this.LOG.error(`Error reading inventory document: ${error}`);
       return [];
     }
   }
 
-  splitDocumentKey(scan: string): {
+  /**
+   * Splits a scanned string into its components representing a physical inventory document key.
+   * The scanned string can be in the format "YYYY-DOCUMENT-ITEM", "DOCUMENT-ITEM", or just "DOCUMENT".
+   * @param scan The scanned string representing a physical inventory document key.
+   * @returns An object containing the parsed year, document number, and optionally the item number.
+   */
+  private splitDocumentKey(scan: string): {
     year: string;
     documentNumber: string;
     itemNumber: string | undefined;
@@ -295,67 +226,6 @@ export default class PiDocument {
           itemNumber: undefined,
         };
       }
-    }
-  }
-
-  async readStorageBin(key: {
-    warehouse: string;
-    storageBin: string;
-  }): Promise<WarehouseStorageBin | undefined> {
-    try {
-      this.LOG.info(`Reading storage bin: ${key.storageBin}`);
-      const storage_bin = await this.api_storage_bin.run(
-        SELECT.one(WarehouseStorageBin)
-          .where({
-            EWMWarehouse: key.warehouse,
-            EWMStorageBin: key.storageBin,
-          })
-          .columns("EWMStorageBin"),
-      );
-      if (storage_bin) {
-        this.LOG.info(`Storage bin found`);
-        return storage_bin;
-      } else {
-        this.LOG.info(`Storage bin not found`);
-        return undefined;
-      }
-    } catch (error) {
-      this.LOG.info(`Storage bin not found`);
-      return undefined;
-    }
-  }
-
-  async readHandlingUnit(key: {
-    warehouse: string;
-    huident: string;
-  }): Promise<HandlingUnit | undefined> {
-    try {
-      this.LOG.info(`Reading handling unit: ${key.huident}`);
-      const handling_units = await this.api_handlingunit.run(
-        SELECT.from(HandlingUnit)
-          .where({
-            EWMWarehouse: key.warehouse,
-            HandlingUnitNumber: key.huident,
-            EWMHandlingUnitIsInStock: true,
-          })
-          .columns(
-            "HandlingUnitExternalID",
-            "StorageBin",
-            "HighestLevelHandlingUnitNumber",
-          ),
-      );
-      if (handling_units.length) {
-        this.LOG.info(
-          `Handling unit found at bin ${handling_units[0].StorageBin}`,
-        );
-        return handling_units[0];
-      } else {
-        this.LOG.info(`Handling unit not found`);
-        return undefined;
-      }
-    } catch (error) {
-      this.LOG.info(`Handling unit not found`);
-      return undefined;
     }
   }
 }
